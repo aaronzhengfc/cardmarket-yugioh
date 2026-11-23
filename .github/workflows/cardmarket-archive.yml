@@ -2,9 +2,15 @@ name: Archive Cardmarket Yu-Gi-Oh prices
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/cardmarket-archive.yml'
+      - 'scripts/poll_cardmarket_guide.py'
+      - 'scripts/archive_cardmarket_guide.py'
+      - 'scripts/cardmarket_history.py'
   schedule:
-    # Retry throughout the day; GitHub may delay scheduled runs.
-    - cron: '17 1,4,7,10,13,16,19,22 * * *'
+    - cron: '13,43 * * * *'
 
 permissions:
   contents: write
@@ -16,7 +22,7 @@ concurrency:
 jobs:
   archive:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 255
     steps:
       - name: Check out application code
         uses: actions/checkout@v4
@@ -30,7 +36,7 @@ jobs:
           archive_dir="$RUNNER_TEMP/cardmarket-archive"
           git worktree add --detach "$archive_dir" HEAD
           if git ls-remote --exit-code --heads origin "refs/heads/$archive_branch" > /dev/null; then
-            git fetch origin "refs/heads/$archive_branch:refs/remotes/origin/$archive_branch"
+            git fetch --depth=1 origin "refs/heads/$archive_branch:refs/remotes/origin/$archive_branch"
             git -C "$archive_dir" switch -c "$archive_branch" "refs/remotes/origin/$archive_branch"
           else
             result=$?
@@ -38,31 +44,20 @@ jobs:
             git -C "$archive_dir" switch --orphan "$archive_branch"
             git -C "$archive_dir" rm -rf --ignore-unmatch .
           fi
-      - name: Fetch and validate today's official guide
-        id: fetch
+      - name: Poll official guide and verify daily archive
         shell: bash
-        run: |
-          if python3 scripts/archive_cardmarket_guide.py --archive-dir "$RUNNER_TEMP/cardmarket-archive" --require-today; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
-            result=$?
-            if [ "$result" -ne 75 ]; then exit "$result"; fi
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Today's Cardmarket guide is not published yet; the next scheduled run will retry."
-            echo "Today's Cardmarket guide is not published yet; the next scheduled run will retry." >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Commit new snapshot
-        if: steps.fetch.outputs.ready == 'true'
-        shell: bash
+        env:
+          CARDMARKET_RECOVERY_DIR: ${{ runner.temp }}/unpublished-snapshots
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP/cardmarket-archive"
-          git add price-guide-3
-          if git diff --cached --quiet; then
-            echo 'The source snapshot was already archived.'
-            exit 0
-          fi
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'Archive Cardmarket Yu-Gi-Oh price guide'
-          git push origin HEAD:refs/heads/cardmarket-price-archive
+          archive_dir="$RUNNER_TEMP/cardmarket-archive"
+          git -C "$archive_dir" config user.name 'github-actions[bot]'
+          git -C "$archive_dir" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          python3 scripts/poll_cardmarket_guide.py --archive-dir "$archive_dir" --start-date 2026-11-23
+      - name: Preserve validated files if publishing failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unpublished-cardmarket-snapshots
+          path: ${{ runner.temp }}/unpublished-snapshots/
+          if-no-files-found: ignore

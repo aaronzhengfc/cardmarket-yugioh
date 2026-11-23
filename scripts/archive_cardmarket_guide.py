@@ -5,7 +5,6 @@ import datetime as dt
 import gzip
 import hashlib
 import json
-import os
 import pathlib
 import sys
 import tempfile
@@ -19,7 +18,7 @@ class GuideNotReadyError(ValueError):
     """The source still serves a snapshot from a previous day."""
 
 
-def archive(data, directory, *, now=None, require_today=False):
+def archive(data, directory, *, now=None, require_today=False, not_before=None):
     # Reuse the local importer's validation before writing any archive file.
     with tempfile.TemporaryDirectory() as temp:
         day, count, _ = ingest(pathlib.Path(temp) / 'check.sqlite', data, GUIDE_URL)
@@ -28,6 +27,8 @@ def archive(data, directory, *, now=None, require_today=False):
     today = now.astimezone(ZoneInfo('Europe/Berlin')).date()
     if source_day > today:
         raise ValueError(f'Guide date {day} is after current Cardmarket date {today}')
+    if not_before is not None and source_day < not_before:
+        raise GuideNotReadyError(f'Guide date {day} precedes monitoring start {not_before}')
     if require_today and source_day < today:
         raise GuideNotReadyError(f'Guide date {day} does not match current Cardmarket date {today}')
     doc = json.loads(data)

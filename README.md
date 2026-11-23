@@ -1,8 +1,10 @@
 # Cardmarket 游戏王价格归档
 
-GitHub Actions 每天 04:17 UTC（香港时间 12:17）下载 Cardmarket 官方 `price_guide_3.json`，验证生成日期、商品 ID 和价格后，将原始 JSON 无损压缩并保存在同一仓库的 `cardmarket-price-archive` 分支，按官方快照日期命名。这个分支不参与 App 构建。
+GitHub Actions 每小时第 13 和 43 分钟计划检查一次 `cardmarket-price-archive` 分支，按柏林日期核对从 2026-11-23 起的每日快照。当天尚未归档时，任务会立即请求 Cardmarket 官方 `price_guide_3.json`，之后每 10 分钟重试，单次任务最多等待 4 小时。已保存所有应有日期时，任务直接结束。
 
-每份 `.json.gz` 旁有 `.json.meta.json`，记录官方生成时间、数据源、原始文件 SHA-256 和商品数。相同文件不会重复提交；同一天文件内容不同、当日数据尚未发布或下载失败时，任务会失败而不会覆盖已有数据。可在 GitHub Actions 手动运行 `Archive Cardmarket Yu-Gi-Oh prices` 重试。GitHub 定时任务可能延迟，仓库长期不活跃时可能自动暂停；缺失日期不能由当前文件还原。
+脚本校验商品和价格，用官方 `createdAt` 日期命名并立即提交原始 JSON 的无损压缩文件。跨午夜才拿到的快照也归入其官方日期。每份 `.json.gz` 旁的 `.json.meta.json` 记录生成时间、来源、SHA-256 和商品数。同一天出现不同内容会报错。推送连续失败时，可从该次运行的 `unpublished-cardmarket-snapshots` 附件取回已验证的文件。
+
+重试结束仍有缺失时，Actions 会标红并在运行摘要中列出日期。后续任务继续抓取新数据，早先的缺口也会继续显示。可手动运行 `Archive Cardmarket Yu-Gi-Oh prices` 立即重试。官方接口提供当前版本，GitHub 调度也可能延迟。若官方跳过某日，或某个版本在两次抓取之间被替换，归档会报告该日缺失。
 
 要将下载的快照加入本机 SQLite 归档，可以先解压后执行：
 
