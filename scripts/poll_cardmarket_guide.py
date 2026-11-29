@@ -18,8 +18,8 @@ from cardmarket_history import GUIDE_URL
 BERLIN = ZoneInfo('Europe/Berlin')
 
 
-def today():
-    return dt.datetime.now(BERLIN).date()
+def berlin_now():
+    return dt.datetime.now(BERLIN)
 
 
 def missing_days(directory, start, end):
@@ -72,14 +72,18 @@ def publish(directory, day):
 def poll(directory, start, wait_seconds):
     deadline = time.monotonic() + wait_seconds
     etag = None
-    current = today()
+    now = berlin_now()
+    current = now.date()
+    last_error = None
     missing = missing_days(directory, start, current)
-    while missing:
+    while current in missing:
         try:
             data, etag = download(etag)
         except (OSError, http.client.HTTPException) as exc:
-            print(f'Download failed: {exc}', flush=True)
+            last_error = str(exc) or type(exc).__name__
+            print(f'Download failed: {last_error}', flush=True)
         else:
+            last_error = None
             if data is not None:
                 try:
                     day, count, saved = archive(data, directory, not_before=start)
@@ -92,7 +96,8 @@ def poll(directory, start, wait_seconds):
             else:
                 print('Official file has the same ETag as the previous poll.', flush=True)
 
-        current = today()
+        now = berlin_now()
+        current = now.date()
         missing = missing_days(directory, start, current)
         remaining = deadline - time.monotonic()
         if current not in missing or remaining <= 0:
@@ -100,17 +105,28 @@ def poll(directory, start, wait_seconds):
         print(f'Waiting for the official guide for {current}.', flush=True)
         time.sleep(min(600, remaining))
 
-    if missing:
-        dates = ', '.join(map(str, missing))
-        summary = f'Missing official Cardmarket snapshots: {dates}. Coverage checked through {current} (Berlin).'
-        print(f'::error::{summary}', flush=True)
+    history = [str(day) for day in missing if day < current]
+    if history:
+        gap = 'Missing previous official snapshots: ' + ', '.join(history)
+        print(f'::warning::{gap}', flush=True)
+    if current not in missing:
+        status = f'Official snapshot for {current} (Berlin) is archived.'
+        success = True
+    elif last_error:
+        status = f'Could not download the official guide for {current}: {last_error}'
+        success = False
+    elif now.hour >= 22:
+        status = f'Official snapshot for {current} is still missing after 22:00 Berlin time.'
+        success = False
     else:
-        summary = f'All official Cardmarket snapshots from {start} through {current} (Berlin) are archived.'
-        print(summary, flush=True)
+        status = f'Pending official snapshot for {current} (Berlin). The next run will retry.'
+        success = True
+    print(status if success else f'::error::{status}', flush=True)
+    summary = f'{status}\n\n{gap}' if history else status
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as report:
             print(summary, file=report)
-    return not missing
+    return success
 
 
 if __name__ == '__main__':
@@ -118,4 +134,4 @@ if __name__ == '__main__':
     parser.add_argument('--archive-dir', required=True, type=pathlib.Path)
     parser.add_argument('--start-date', required=True, type=dt.date.fromisoformat)
     args = parser.parse_args()
-    raise SystemExit(0 if poll(args.archive_dir, args.start_date, wait_seconds=4 * 3600) else 1)
+    raise SystemExit(0 if poll(args.archive_dir, args.start_date, wait_seconds=340 * 60) else 1)

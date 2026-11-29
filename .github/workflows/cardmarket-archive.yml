@@ -22,7 +22,7 @@ concurrency:
 jobs:
   archive:
     runs-on: ubuntu-latest
-    timeout-minutes: 255
+    timeout-minutes: 355
     steps:
       - name: Check out application code
         uses: actions/checkout@v4

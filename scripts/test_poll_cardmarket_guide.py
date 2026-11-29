@@ -23,11 +23,14 @@ class PollTests(unittest.TestCase):
         self.directory = pathlib.Path(temp.name)
         self.start = dt.date(2020, 11, 23)
         self.next_day = self.start + dt.timedelta(days=1)
-        self.current = self.replace(monitor, 'today')
-        self.current.return_value = self.next_day
+        self.current = self.replace(monitor, 'berlin_now')
+        self.current.return_value = self.at_hour(self.next_day, 12)
         self.download = self.replace(monitor, 'download')
         self.publish = self.replace(monitor, 'publish')
         self.sleep = self.replace(monitor.time, 'sleep')
+
+    def at_hour(self, day, hour):
+        return dt.datetime.combine(day, dt.time(hour), tzinfo=monitor.BERLIN)
 
     def replace(self, target, name):
         patch = mock.patch.object(target, name)
@@ -54,23 +57,40 @@ class PollTests(unittest.TestCase):
         self.download.assert_not_called()
 
     def test_midnight_and_temporary_network_failure(self):
-        self.current.side_effect = [self.start, self.next_day, self.next_day, self.next_day]
+        self.current.side_effect = [self.at_hour(self.start, 23)] + [self.at_hour(self.next_day, 0)] * 3
         self.download.side_effect = [TimeoutError(), (guide(self.start), 'a'), (guide(self.next_day), 'b')]
         self.assertTrue(monitor.poll(self.directory, self.start, 3600))
         self.assertEqual(self.publish.call_count, 2)
 
     def test_old_gap_is_reported_after_new_day_is_published(self):
         self.download.return_value = (guide(self.next_day), 'current')
-        self.assertFalse(monitor.poll(self.directory, self.start, 3600))
+        summary = self.directory / 'summary'
+        with mock.patch.dict(monitor.os.environ, GITHUB_STEP_SUMMARY=str(summary)):
+            self.assertTrue(monitor.poll(self.directory, self.start, 3600))
+        self.assertIn(f'Missing previous official snapshots: {self.start}', summary.read_text())
+        self.download.reset_mock()
+        self.assertTrue(monitor.poll(self.directory, self.start, 3600))
+        self.download.assert_not_called()
         self.publish.assert_called_once_with(self.directory, str(self.next_day))
         self.assertEqual(monitor.missing_days(self.directory, self.start, self.next_day), [self.start])
         self.sleep.assert_not_called()
 
     def test_snapshot_before_monitoring_period_is_not_imported_or_relabelled(self):
         self.download.return_value = (guide(self.start - dt.timedelta(days=1)), 'old')
+        summary = self.directory.parent / (self.directory.name + '-summary')
+        self.addCleanup(summary.unlink, missing_ok=True)
+        with mock.patch.dict(monitor.os.environ, GITHUB_STEP_SUMMARY=str(summary)):
+            self.assertTrue(monitor.poll(self.directory, self.start, 0))
+        self.assertIn(f'Pending official snapshot for {self.next_day}', summary.read_text())
+        self.current.return_value = self.at_hour(self.next_day, 22)
         self.assertFalse(monitor.poll(self.directory, self.start, 0))
         self.publish.assert_not_called()
         self.assertFalse(list(self.directory.iterdir()))
+
+    def test_download_error_remains_a_failure_before_cutoff(self):
+        self.download.side_effect = TimeoutError('connection timed out')
+        self.assertFalse(monitor.poll(self.directory, self.start, 0))
+        self.publish.assert_not_called()
 
     def test_failed_push_preserves_verified_pair(self):
         day = str(self.start)
