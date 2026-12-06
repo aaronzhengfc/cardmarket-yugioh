@@ -56,6 +56,27 @@ class PollTests(unittest.TestCase):
         self.assertTrue(monitor.poll(self.directory, self.start, 0))
         self.download.assert_not_called()
 
+    def test_revised_previous_day_cannot_block_today_or_replace_first_copy(self):
+        original = guide(self.start)
+        monitor.archive(original, self.directory)
+        revision = original.replace(b'1.5', b'2.5')
+        self.download.side_effect = [(revision, 'revised'), (None, 'revised'),
+                                     (guide(self.next_day), 'today')]
+        self.assertTrue(monitor.poll(self.directory, self.start, 3600))
+        self.publish.assert_called_once_with(self.directory, str(self.next_day))
+        stored = self.directory / 'price-guide-3' / f'{self.start}.json.gz'
+        self.assertEqual(gzip.decompress(stored.read_bytes()), original)
+        self.assertEqual(self.sleep.call_count, 2)
+
+    def test_corrupt_archive_is_not_accepted_as_a_revision(self):
+        monitor.archive(guide(self.start), self.directory)
+        stored = self.directory / 'price-guide-3' / f'{self.start}.json.gz'
+        stored.write_bytes(gzip.compress(guide(self.start).replace(b'1.5', b'0.5')))
+        self.download.return_value = (guide(self.start), 'old')
+        with self.assertRaisesRegex(ValueError, 'does not match its metadata'):
+            monitor.poll(self.directory, self.start, 0)
+        self.publish.assert_not_called()
+
     def test_midnight_and_temporary_network_failure(self):
         self.current.side_effect = [self.at_hour(self.start, 23)] + [self.at_hour(self.next_day, 0)] * 3
         self.download.side_effect = [TimeoutError(), (guide(self.start), 'a'), (guide(self.next_day), 'b')]

@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-from archive_cardmarket_guide import GuideNotReadyError, archive
+from archive_cardmarket_guide import GuideNotReadyError, GuideRevisionError, archive
 from cardmarket_history import GUIDE_URL
 
 BERLIN = ZoneInfo('Europe/Berlin')
@@ -87,6 +87,11 @@ def poll(directory, start, wait_seconds):
             if data is not None:
                 try:
                     day, count, saved = archive(data, directory, not_before=start)
+                except GuideRevisionError as exc:
+                    if exc.day >= now.date():
+                        raise
+                    print(f'Official guide for {exc.day} was revised. Keeping the verified archive '
+                          f'and waiting for {current}.', flush=True)
                 except GuideNotReadyError as exc:
                     print(exc, flush=True)
                 else:

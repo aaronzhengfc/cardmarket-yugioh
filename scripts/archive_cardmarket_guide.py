@@ -18,6 +18,14 @@ class GuideNotReadyError(ValueError):
     """The source still serves a snapshot from a previous day."""
 
 
+class GuideRevisionError(ValueError):
+    """A different official file exists for a day with an intact archive."""
+
+    def __init__(self, day):
+        self.day = day
+        super().__init__(f'{day} already archived with different content; refusing to overwrite')
+
+
 def archive(data, directory, *, now=None, require_today=False, not_before=None):
     # Reuse the local importer's validation before writing any archive file.
     with tempfile.TemporaryDirectory() as temp:
@@ -38,10 +46,13 @@ def archive(data, directory, *, now=None, require_today=False, not_before=None):
     if destination.exists():
         with gzip.open(destination, 'rb') as f:
             existing = hashlib.sha256(f.read()).hexdigest()
-        if existing != digest:
-            raise ValueError(f'{day} already archived with different content; refusing to overwrite')
         if not metadata.exists():
             raise ValueError(f'{day} exists without metadata; inspect the archive')
+        info = json.loads(metadata.read_bytes())
+        if info['day'] != day or info['sha256'] != existing:
+            raise ValueError(f'{day} archived snapshot does not match its metadata')
+        if existing != digest:
+            raise GuideRevisionError(source_day)
         return day, count, False
     if metadata.exists():
         raise ValueError(f'{day} metadata exists without a snapshot; inspect the archive')
