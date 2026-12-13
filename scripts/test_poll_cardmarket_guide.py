@@ -113,6 +113,42 @@ class PollTests(unittest.TestCase):
         self.assertFalse(monitor.poll(self.directory, self.start, 0))
         self.publish.assert_not_called()
 
+    def run_window(self, window, success, pending):
+        output = self.directory / 'output'
+        output.write_text('')
+        with mock.patch.dict(monitor.os.environ, GITHUB_OUTPUT=str(output)):
+            result = monitor.poll(self.directory, self.start, 0, window=window)
+        self.assertEqual(result, success)
+        self.assertEqual(output.read_text().strip(), f'pending={str(pending).lower()}')
+
+    def test_handoff_until_late_publication_without_another_schedule(self):
+        self.current.return_value = self.at_hour(self.next_day, 23)
+        self.download.side_effect = [(guide(self.start), 'old'), TimeoutError(),
+                                     (guide(self.next_day), 'fresh')]
+        self.run_window('intermediate', success=True, pending=True)
+        self.run_window('intermediate', success=True, pending=True)
+        self.run_window('intermediate', success=True, pending=False)
+        self.assertEqual(self.publish.call_count, 2)
+        self.run_window('intermediate', success=True, pending=False)
+        self.assertEqual(self.download.call_count, 3)
+
+    def test_final_window_does_not_report_success_for_stale_guide(self):
+        self.download.return_value = (guide(self.start), 'old')
+        self.run_window('final', success=False, pending=True)
+        self.download.return_value = (guide(self.next_day), 'fresh')
+        self.run_window('final', success=True, pending=False)
+
+    def test_after_midnight_archive_late_guide_and_continue_for_new_day(self):
+        self.current.return_value = self.at_hour(self.start, 23)
+        self.download.side_effect = [(guide(self.start - dt.timedelta(days=1)), 'old'),
+                                     (guide(self.start), 'late'), (guide(self.next_day), 'fresh')]
+        self.run_window('intermediate', success=True, pending=True)
+        self.current.return_value = self.at_hour(self.next_day, 1)
+        self.run_window('intermediate', success=True, pending=True)
+        self.publish.assert_called_once_with(self.directory, str(self.start))
+        self.run_window('intermediate', success=True, pending=False)
+        self.assertEqual(self.publish.call_count, 2)
+
     def test_failed_push_preserves_verified_pair(self):
         day = str(self.start)
         monitor.archive(guide(day), self.directory)

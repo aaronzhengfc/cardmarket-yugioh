@@ -69,14 +69,17 @@ def publish(directory, day):
         raise
 
 
-def poll(directory, start, wait_seconds):
+def poll(directory, start, wait_seconds, *, window='standalone'):
     deadline = time.monotonic() + wait_seconds
     etag = None
     now = berlin_now()
     current = now.date()
     last_error = None
+    attempts = 0
     missing = missing_days(directory, start, current)
     while current in missing:
+        attempts += 1
+        print(f'Checking for {current} (attempt {attempts}).', flush=True)
         try:
             data, etag = download(etag)
         except (OSError, http.client.HTTPException) as exc:
@@ -114,11 +117,20 @@ def poll(directory, start, wait_seconds):
     if history:
         gap = 'Missing previous official snapshots: ' + ', '.join(history)
         print(f'::warning::{gap}', flush=True)
-    if current not in missing:
+    pending = current in missing
+    if not pending:
         status = f'Official snapshot for {current} (Berlin) is archived.'
+        success = True
+    elif window == 'intermediate':
+        status = f'Pending official snapshot for {current} (Berlin). Continuing in the next job.'
+        if last_error:
+            status += f' Last download error: {last_error}'
         success = True
     elif last_error:
         status = f'Could not download the official guide for {current}: {last_error}'
+        success = False
+    elif window == 'final':
+        status = f'Polling windows exhausted. Official snapshot for {current} (Berlin) is still missing.'
         success = False
     elif now.hour >= 22:
         status = f'Official snapshot for {current} is still missing after 22:00 Berlin time.'
@@ -127,7 +139,12 @@ def poll(directory, start, wait_seconds):
         status = f'Pending official snapshot for {current} (Berlin). The next run will retry.'
         success = True
     print(status if success else f'::error::{status}', flush=True)
-    summary = f'{status}\n\n{gap}' if history else status
+    if window != 'standalone':
+        with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+            print(f'pending={str(pending).lower()}', file=output)
+    summary = f'{status}\n\nDownload attempts in this job: {attempts}.'
+    if history:
+        summary += f'\n\n{gap}'
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as report:
             print(summary, file=report)
@@ -138,5 +155,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--archive-dir', required=True, type=pathlib.Path)
     parser.add_argument('--start-date', required=True, type=dt.date.fromisoformat)
+    parser.add_argument('--window', choices=('standalone', 'intermediate', 'final'), default='standalone',
+                        help='Use intermediate or final for a sequence of GitHub Actions jobs')
     args = parser.parse_args()
-    raise SystemExit(0 if poll(args.archive_dir, args.start_date, wait_seconds=340 * 60) else 1)
+    raise SystemExit(0 if poll(args.archive_dir, args.start_date, wait_seconds=340 * 60,
+                               window=args.window) else 1)

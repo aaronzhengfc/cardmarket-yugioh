@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/cardmarket-archive.yml'
+      - '.github/workflows/cardmarket-window.yml'
       - 'scripts/poll_cardmarket_guide.py'
       - 'scripts/archive_cardmarket_guide.py'
       - 'scripts/cardmarket_history.py'
@@ -19,45 +20,25 @@ concurrency:
   group: cardmarket-price-archive
   cancel-in-progress: false
 
+# A missing snapshot must not depend on another cron event for its next check.
 jobs:
   archive:
-    runs-on: ubuntu-latest
-    timeout-minutes: 355
-    steps:
-      - name: Check out application code
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-      - name: Prepare separate archive branch
-        shell: bash
-        run: |
-          set -euo pipefail
-          archive_branch=cardmarket-price-archive
-          archive_dir="$RUNNER_TEMP/cardmarket-archive"
-          git worktree add --detach "$archive_dir" HEAD
-          if git ls-remote --exit-code --heads origin "refs/heads/$archive_branch" > /dev/null; then
-            git fetch --depth=1 origin "refs/heads/$archive_branch:refs/remotes/origin/$archive_branch"
-            git -C "$archive_dir" switch -c "$archive_branch" "refs/remotes/origin/$archive_branch"
-          else
-            result=$?
-            if [ "$result" -ne 2 ]; then exit "$result"; fi
-            git -C "$archive_dir" switch --orphan "$archive_branch"
-            git -C "$archive_dir" rm -rf --ignore-unmatch .
-          fi
-      - name: Poll official guide and verify daily archive
-        shell: bash
-        env:
-          CARDMARKET_RECOVERY_DIR: ${{ runner.temp }}/unpublished-snapshots
-        run: |
-          set -euo pipefail
-          archive_dir="$RUNNER_TEMP/cardmarket-archive"
-          git -C "$archive_dir" config user.name 'github-actions[bot]'
-          git -C "$archive_dir" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          python3 scripts/poll_cardmarket_guide.py --archive-dir "$archive_dir" --start-date 2026-11-23
-      - name: Preserve validated files if publishing failed
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: unpublished-cardmarket-snapshots
-          path: ${{ runner.temp }}/unpublished-snapshots/
-          if-no-files-found: ignore
+    uses: ./.github/workflows/cardmarket-window.yml
+  retry_2:
+    needs: archive
+    if: needs.archive.outputs.pending == 'true'
+    uses: ./.github/workflows/cardmarket-window.yml
+  retry_3:
+    needs: retry_2
+    if: needs.retry_2.outputs.pending == 'true'
+    uses: ./.github/workflows/cardmarket-window.yml
+  retry_4:
+    needs: retry_3
+    if: needs.retry_3.outputs.pending == 'true'
+    uses: ./.github/workflows/cardmarket-window.yml
+  retry_5:
+    needs: retry_4
+    if: needs.retry_4.outputs.pending == 'true'
+    uses: ./.github/workflows/cardmarket-window.yml
+    with:
+      final_window: true

@@ -1,0 +1,62 @@
+name: Poll Cardmarket until the daily guide is available
+
+on:
+  workflow_call:
+    inputs:
+      final_window:
+        type: boolean
+        default: false
+    outputs:
+      pending:
+        description: Whether another polling window is needed
+        value: ${{ jobs.archive.outputs.pending }}
+
+permissions:
+  contents: write
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    outputs:
+      pending: ${{ steps.poll.outputs.pending }}
+    steps:
+      - name: Check out application code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Prepare separate archive branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive_branch=cardmarket-price-archive
+          archive_dir="$RUNNER_TEMP/cardmarket-archive"
+          git worktree add --detach "$archive_dir" HEAD
+          if git ls-remote --exit-code --heads origin "refs/heads/$archive_branch" > /dev/null; then
+            git fetch --depth=1 origin "refs/heads/$archive_branch:refs/remotes/origin/$archive_branch"
+            git -C "$archive_dir" switch -c "$archive_branch" "refs/remotes/origin/$archive_branch"
+          else
+            result=$?
+            if [ "$result" -ne 2 ]; then exit "$result"; fi
+            git -C "$archive_dir" switch --orphan "$archive_branch"
+            git -C "$archive_dir" rm -rf --ignore-unmatch .
+          fi
+      - name: Poll official guide and verify daily archive
+        id: poll
+        shell: bash
+        env:
+          CARDMARKET_RECOVERY_DIR: ${{ runner.temp }}/unpublished-snapshots
+        run: |
+          set -euo pipefail
+          archive_dir="$RUNNER_TEMP/cardmarket-archive"
+          git -C "$archive_dir" config user.name 'github-actions[bot]'
+          git -C "$archive_dir" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          python3 scripts/poll_cardmarket_guide.py --archive-dir "$archive_dir" --start-date 2026-11-23 \
+            --window "${{ inputs.final_window && 'final' || 'intermediate' }}"
+      - name: Preserve validated files if publishing failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unpublished-cardmarket-snapshots
+          path: ${{ runner.temp }}/unpublished-snapshots/
+          if-no-files-found: ignore
