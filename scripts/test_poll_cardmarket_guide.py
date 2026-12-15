@@ -134,9 +134,37 @@ class PollTests(unittest.TestCase):
 
     def test_final_window_does_not_report_success_for_stale_guide(self):
         self.download.return_value = (guide(self.start), 'old')
-        self.run_window('final', success=False, pending=True)
+        summary = self.directory / 'summary'
+        with mock.patch.dict(monitor.os.environ, GITHUB_STEP_SUMMARY=str(summary)):
+            self.run_window('final', success=False, pending=True)
+        self.assertIn(f'Official dates seen in this job: {self.start}', summary.read_text())
+        self.assertIn('Download errors: 0', summary.read_text())
         self.download.return_value = (guide(self.next_day), 'fresh')
         self.run_window('final', success=True, pending=False)
+
+    def test_full_download_after_repeated_304s_and_at_deadline(self):
+        def serve(etag):
+            if etag:
+                return None, etag
+            if self.download.call_count == 9:
+                return guide(self.next_day), 'new'
+            return guide(self.start), 'old'
+
+        self.download.side_effect = serve
+        clock = self.replace(monitor.time, 'monotonic')
+        clock.return_value = 0
+
+        def advance(seconds):
+            clock.return_value += seconds
+
+        self.sleep.side_effect = advance
+        summary = self.directory / 'summary'
+        with mock.patch.dict(monitor.os.environ, GITHUB_STEP_SUMMARY=str(summary)):
+            self.assertTrue(monitor.poll(self.directory, self.start, 8 * 600))
+        self.assertEqual([call.args[0] for call in self.download.call_args_list],
+                         [None] + ['old'] * 5 + [None, 'old', None])
+        self.assertIn('Full responses: 3. HTTP 304: 6.', summary.read_text())
+        self.publish.assert_called_with(self.directory, str(self.next_day))
 
     def test_after_midnight_archive_late_guide_and_continue_for_new_day(self):
         self.current.return_value = self.at_hour(self.start, 23)

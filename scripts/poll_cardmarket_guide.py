@@ -69,6 +69,12 @@ def publish(directory, day):
         raise
 
 
+def write_summary(message):
+    if os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as report:
+            print(message, file=report)
+
+
 def poll(directory, start, wait_seconds, *, window='standalone'):
     deadline = time.monotonic() + wait_seconds
     etag = None
@@ -76,13 +82,20 @@ def poll(directory, start, wait_seconds, *, window='standalone'):
     current = now.date()
     last_error = None
     attempts = 0
+    failures = 0
+    unchanged = 0
+    source_days = set()
     missing = missing_days(directory, start, current)
     while current in missing:
+        # Re-read createdAt hourly and at the deadline, even after repeated HTTP 304s.
+        if attempts % 6 == 0 or time.monotonic() >= deadline:
+            etag = None
         attempts += 1
         print(f'Checking for {current} (attempt {attempts}).', flush=True)
         try:
             data, etag = download(etag)
         except (OSError, http.client.HTTPException) as exc:
+            failures += 1
             last_error = str(exc) or type(exc).__name__
             print(f'Download failed: {last_error}', flush=True)
         else:
@@ -93,15 +106,25 @@ def poll(directory, start, wait_seconds, *, window='standalone'):
                 except GuideRevisionError as exc:
                     if exc.day >= now.date():
                         raise
+                    source_days.add(exc.day.isoformat())
                     print(f'Official guide for {exc.day} was revised. Keeping the verified archive '
                           f'and waiting for {current}.', flush=True)
                 except GuideNotReadyError as exc:
                     print(exc, flush=True)
+                except (ValueError, KeyError, TypeError, OSError) as exc:
+                    write_summary(f'Guide or archive validation failed while checking {current}: {exc}')
+                    raise
                 else:
+                    source_days.add(day)
                     if saved:
-                        publish(directory, day)
+                        try:
+                            publish(directory, day)
+                        except (OSError, subprocess.CalledProcessError):
+                            write_summary(f'Validated {day}, but Git publication failed. Check the recovery artifact.')
+                            raise
                     print(f'{day}: {count} products, {"published" if saved else "already archived"}', flush=True)
             else:
+                unchanged += 1
                 print('Official file has the same ETag as the previous poll.', flush=True)
 
         now = berlin_now()
@@ -138,16 +161,17 @@ def poll(directory, start, wait_seconds, *, window='standalone'):
     else:
         status = f'Pending official snapshot for {current} (Berlin). The next run will retry.'
         success = True
+    if source_days:
+        status += ' Official dates seen in this job: ' + ', '.join(sorted(source_days)) + '.'
     print(status if success else f'::error::{status}', flush=True)
     if window != 'standalone':
         with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
             print(f'pending={str(pending).lower()}', file=output)
-    summary = f'{status}\n\nDownload attempts in this job: {attempts}.'
+    summary = (f'{status}\n\nRequests: {attempts}. Full responses: {attempts - unchanged - failures}. '
+               f'HTTP 304: {unchanged}. Download errors: {failures}.')
     if history:
         summary += f'\n\n{gap}'
-    if os.environ.get('GITHUB_STEP_SUMMARY'):
-        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as report:
-            print(summary, file=report)
+    write_summary(summary)
     return success
 
 
